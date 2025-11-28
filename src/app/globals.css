@@ -1,8 +1,10 @@
-@import "tailwindcss";
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
 
 :root {
-	--background: #ffffff;
-	--foreground: #171717;
+	--background: #012102;
+	--foreground: white;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -19,16 +21,49 @@ body {
 }
 
 a {
-	color: darkblue;
+	color: rgb(219, 202, 144);
+	text-decoration: none;
 }
+
 a:hover {
 	text-decoration: underline;
 }
 
-a:visited {
-	color:indigo;	
+.tagbutton {
+	background: darkslategray;
 }
 
-.tagbutton {
-	background: whitesmoke;
+pre:has(.hljs) {
+	border-width: 5px;
+	border-color: darkorange;
+	border-style: inset;
+	padding: 10px;
+	width: fit-content;
+	min-width: 500px;
+	font-size: large;
+	line-height: 24px;
+}
+
+:not(pre) > code {
+	background: #011802;
+	border-width: 1px;
+	border-color: #111111;
+	border-radius: 1px;
+	padding: 1px;
+}
+
+h1 {
+	font-size: xxx-large;
+}
+
+h2 {
+	font-size: xx-large;
+}
+
+h3 {
+	font-size: x-large;
+}
+
+h4 {
+	font-size: large;
 }

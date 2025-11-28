@@ -1,7 +1,24 @@
 import type { NextConfig } from "next";
+import createMDX from '@next/mdx';
 
-const nextConfig: NextConfig = {
-	output: 'export',
+const nextConfig = {
+	// support mdx files as pages
+	pageExtensions: [
+		'md',
+		'mdx',
+		'ts',
+		'tsx',
+		'js',
+		'jsx',
+	],
 };
 
-export default nextConfig;
+const withMDX = createMDX({
+	options: {
+		rehypePlugins: [
+			'rehype-highlight',
+		],
+	}
+});
+
+export default withMDX(nextConfig);

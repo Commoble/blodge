@@ -2,18 +2,11 @@ import PostData from "@/types/postData";
 
 const posts:PostData[] = [
 	{
-		title: 'Another Post',
-		date: '2025/11/26',
-		slug: 'another-post',
-		description: 'Another post',
-		tags: ['minecraft', 'neoforge', '1.21.10'],
-	},
-	{
-		title: 'Hello Blog',
-		date: '2025/11/26',
-		slug: 'hello-blog',
-		description: 'Hello blog',
-		tags: ['minecraft', 'neoforge', '1.21.10'],
+		title: 'Introduction to Codecs',
+		date: '2025/11/28',
+		slug: 'introduction-to-codecs',
+		description: `Minecraft's serialization tools. What are they? Where are they? Why are they?`,
+		tags: ['minecraft', 'neoforge', '1.21.10', 'codecs', 'serialization', 'json', 'recipes'],
 	},
 ];
 

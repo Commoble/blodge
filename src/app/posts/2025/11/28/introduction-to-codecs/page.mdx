@@ -1,0 +1,244 @@
+## Introduction to Codecs
+
+Let's talk about Codecs!
+
+Codecs are part of [DataFixerUpper](https://github.com/Mojang/DataFixerUpper) (DFU), an open-source library published by Mojang.
+A codec defines the structure of some class when it's serialized, without specifying the actual file format.
+So one codec can be used to serialize an object to either JSON or NBT ("Named Binary Tags", a file format Minecraft uses to store world data).
+
+If your mod defines anything that needs to be serialized (or read from data files), it's probably going to need a codec.
+
+### A Practical Example
+
+Here, let's use recipes as an example. Suppose you wanted a custom type of recipe in your mod. Recipe files look like this:
+
+```JSON
+{
+	"type": "yourmod:your_recipe", // id of registered RecipeSerializer
+	// additional fields for your recipe
+}
+```
+
+As a simple recipe example, we want a recipe that just takes some item and doubles it, or maybe just multiplies the count by some number we specify in the recipe.
+We want fields for the ingredient and multiplier:
+
+```JSON
+{
+	"type": "yourmod:multiply",
+	"ingredient": "#some_item_tag",
+	"multiplier": 2
+}
+```
+
+To get minecraft to read that recipe file, we're going to need to [register](https://docs.neoforged.net/docs/concepts/registries) a `RecipeSerializer<YourRecipe>` to `Registries.RECIPE_SERIALIZER`.
+
+Looking at the RecipeSerializer class, it's an interface which has to provide codec() and streamCodec() methods
+(streamCodec() is deprecated by mojang but neoforge mods should still implement it so mods like [JEI](https://www.curseforge.com/minecraft/mc-mods/jei) can send recipes to clients).
+
+Let's use a Stupid Java Trick to make a class we can reuse for any recipe serializer we want to implement. Records' automagically-generated methods can also be interface method overrides:
+
+```java
+public record SimpleRecipeSerializer<T extends Recipe<?>> (
+	MapCodec<T> codec,
+	StreamCodec<RegistryFriendlyByteBuf,T> streamCodec
+	) implements RecipeSerializer<T>
+{
+
+}
+```
+
+Now we just need to register one of those:
+
+```java
+public static final DeferredRegister<RecipeSerializer<?>> RECIPE_SERIALIZERS =
+	DeferredRegister.create(MODID, Registries.RECIPE_SERIALIZER);
+
+public static final DeferredHolder<RecipeSerializer<?>, RecipeSerializer<MultiplierRecipe>> =
+	RECIPE_SERIALIZERS.register("multiplier", new SimpleRecipeSerializer(
+		// mapcodec?
+		// streamcodec?
+	));
+```
+
+Right, what's a mapcodec and what's a streamcodec? Let's talk about Codecs first.
+
+### Codecs
+
+If you have a `Codec<Thing>` and a `DynamicOps<Format>`, you can convert a Thing to a Format and back,
+where Thing is some class of objects you want to serialize and Format is class of some half-serialized class
+which has been broken down into values, lists, and maps. There exist several builtin DynamicOps:
+* `JsonOps.INSTANCE` is a `DynamicOps<JsonElement>`
+* `NbtOps.INSTANCE` is a `DynamicOps<Tag>`
+* There's also a `RegistryOps` which wraps one of the others and provides registry access to special codecs that need it.
+
+If we just wanted to convert a BlockPos to a JsonElement so we can write out the json later, we can do so like this:
+
+```java
+// encoding returns DataResults, which either hold a successful result or some error message if it failed
+Codec<BlockPos> blockPosCodec = BlockPos.CODEC;
+DynamicOps<JsonElement> jsonOps = JsonOps.INSTANCE;
+BlockPos someBlockPos = new BlockPos(1,2,3);
+DataResult<JsonElement> encodeResult = blockPosCodec.encodeStart(jsonOps, someBlockPos);
+encodeResult.resultOrPartial(errorString -> {
+	// do something with error message if encode failed
+}).ifPresent(jsonElement -> {
+	// do something with JsonElement if encode succeeded
+});
+```
+
+If we were reading a JsonElement, we can also use the same Codec/DynamicOps to parse it:
+
+```java
+DataResult<BlockPos> parseResult = BlockPos.CODEC.parse(JsonOps.INSTANCE, someJsonElement);
+parseResult.resultOrPartial(errorString -> {
+	// do something with error message if parse failed
+}).ifPresent(blockPos -> {
+	// do something with BlockPos if parse succeeded
+});
+```
+
+So to summarize, to do any serialization, we need a DynamicOps and a Codec.
+
+For recipes, the game already has the serialization code set up using JsonOps,
+we just need to give it codecs for our Recipe class.
+So where do codecs come from?
+
+* The `Codec` class contains codecs for primitives, and many helpful methods such as `Codec#listOf`:
+  * `Codec<List<Integer>> intListCodec = Codec.INT.listOf();`
+* `ExtraCodecs` contains more utility methods that Mojang uses which are either minecraft-specific or just haven't been pushed to DFU yet
+* Most serializable minecraft classes such as BlockPos or Direction have a codec in a static field, such as `BlockPos.CODEC`
+* RecordCodecBuilder can be used to make codecs for record-like objects
+* For niche cases, you can implement Codec yourself and manually override encode and decode, but it's usually simpler to just
+build codecs out of other codecs using RecordCodecBuilder and other utilities.
+
+So let's say we have an object with a string, an integer, and a list of doubles. We can use RecordCodecBuilder to make a codec for it:
+
+```java
+public record Thing(String name, int count, List<Double> doubles) {
+	public static final Codec<Thing> CODEC = RecordCodecBuilder.create(builder -> builder.group(
+		// for each field, we specify a Codec, a field name, and a getter to get the value from the java object
+		Codec.STRING.fieldOf("name").forGetter(Thing::name),
+		Codec.INT.fieldOf("count").forGetter(Thing::count),
+		Codec.DOUBLE.listOf().fieldOf("doubles").forGetter(Thing::doubles)		
+	// and then we specify a constructor to create the java object from the parsed fields
+	// (constructor params must be in the same order as the field codecs specified above)
+	).apply(builder, Thing::new));
+}
+```
+
+This codec could parse a json such as:
+
+```json
+{
+	"name": "foobar",
+	"count": 12,
+	"doubles": [1, 2.5, 500]
+}
+```
+
+### MapCodecs
+
+"But wait! Our RecipeSerializer was asking for a MapCodec, not a Codec!" Right you are! What's a MapCodec, though?
+
+MapCodecs are, confusingly, not Codecs. They still define how some class of java objects is serialized. Some important things about them:
+* MapCodecs always represent object-like objects, which serialize to groups of field-value pairs (such as JsonObjects or CompoundTags)
+* MapCodecs must know each of their fields when defined
+  * So you wouldn't use them to represent a Map of arbitrary entries
+  * Use `Codec.unboundedMap(keyCodec, valueCodec)` if you need a `Codec<Map>`
+* MapCodecs can be created with `RecordCodecBuilder#mapCodec`
+  * This is used the same way as the `RecordCodecBuilder#create` example earlier (except it creates a MapCodec instead of a Codec),
+  providing a Codec for each field in the object
+* You can also create single-field MapCodecs via `someCodec.fieldOf("name")`, like we did in the RecordCodecBuilder example earlier
+* MapCodecs can be converted to Codecs via `MapCodec#codec` if needed
+
+MapCodecs are generally used when some serializable class has subclasses (like Recipe!).
+Making this work involves a "dispatch codec" (more on those in a future post)
+and a registry of MapCodecs (one for each subclass).
+
+Then if we have a json that specifies the id of the registered MapCodec in a "type" field,
+the dispatch codec can use that to find the relevant MapCodec and use that to
+parse the rest of the fields in the json and construct the correct subclass.
+
+### StreamCodecs
+
+Codecs and MapCodecs work best when you're serializing to "jsonny" file formats,
+where everything can be broken down into values, lists, and maps.
+
+They don't work very well when sending data over a network via a ByteBuffer,
+where we send data over one value at a time, and it's important that data is
+parsed in the same order as it was sent.
+
+In the past, complex objects were synced by encoding them to NBT first, which
+can be broken down into a stream of bytes, reassembled into NBT at the other end,
+and then parsed back into the java object. However, this is slower than it needs to be and
+sends a lot of redundant type data. So mojang made StreamCodecs, which are better-suited for
+sending objects over bytebuffers than normal codecs.
+
+How do we get or create StreamCodecs?
+* ByteBufCodecs has StreamCodecs for primitives such as `ByteBufCodecs.INT`
+* ByteBufCodecs and StreamCodec have some utility methods in them for building StreamCodecs (most helpfully `StreamCodec#composite`)
+* Network-serializable minecraft classes generally have a static StreamCodec, such as `Direction.STREAM_CODEC`
+
+Using the Thing example we made a codec for earlier, we can also give it a StreamCodec:
+
+```java
+public record Thing(String name, int count, List<Double> doubles) {
+	public static final StreamCodec<ByteBuf, Thing> STREAM_CODEC = StreamCodec.composite(
+		// each composite methods accept N pairs of streamcodec/getter parameters for each field,
+		ByteBufCodecs.STRING_UTF8, Thing::name,
+		ByteBufCodecs.INT, Thing::count,
+		ByteBufCodecs.DOUBLE.apply(ByteBufCodecs.listOf()), Thing::doubles,
+		// followed by a constructor reference with params in the same order as the field streamcodecs/getters
+		Thing::new
+	);
+}
+```
+
+### Right, we were making a recipe serializer
+
+So now knowing all that, let's remember what we needed:
+* We have a Recipe that parses an Ingredient and an integer from the recipe json
+* We need to define a MapCodec and StreamCodec for it
+
+Our final Recipe class will look something like
+
+```java
+public record MultiplierRecipe(Ingredient ingredient, int multiplier) implements Recipe {
+	public static final MapCodec<MultiplierRecipe> CODEC = RecordCodecBuilder.mapCodec(builder -> builder.group(
+		Ingredient.CODEC.fieldOf("ingredient").forGetter(MultiplierRecipe::ingredient),
+		Codec.INT.fieldOf("multiplier").forGetter(MultiplierRecipe::multiplier)
+	).apply(builder, MultiplierRecipe::new));
+
+	// the generic here is RegistryFriendlyByteBuf instead of ByteBuf
+	// don't worry about how the generics work,
+	// it just means that we can sync things which need registry access to serialize, like recipes and ingredients and items
+	public static final StreamCodec<RegistryFriendlyByteBuf, MultiplierRecipe> STREAM_CODEC = StreamCodec.composite(
+		Ingredient.CONTENTS_STREAM_CODEC, MultiplierRecipe::ingredient,
+		ByteBufCodecs.INT, MultiplierRecipe::count,
+		MultiplierRecipe::new
+	);
+}
+```
+
+Then we can finally register our serializer:
+
+```java
+public static final DeferredRegister<RecipeSerializer<?>> RECIPE_SERIALIZERS =
+	DeferredRegister.create(MODID, Registries.RECIPE_SERIALIZER);
+
+public static final DeferredHolder<RecipeSerializer<?>, RecipeSerializer<MultiplierRecipe>> =
+	RECIPE_SERIALIZERS.register("multiplier", new SimpleRecipeSerializer(
+		MultiplierRecipe.CODEC,
+		MultiplierRecipe.STREAM_CODEC
+	));
+```
+
+and parse our recipe jsons:
+
+```json
+{
+	"type": "yourmod:multiply",
+	"ingredient": "#rabbit_food",
+	"multiplier": 2
+}
+```

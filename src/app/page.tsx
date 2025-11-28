@@ -1,4 +1,3 @@
-import Image from "next/image";
 import posts from '@/data/posts';
 import PostStub from "@/components/postStub";
 
